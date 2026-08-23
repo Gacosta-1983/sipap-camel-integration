@@ -7,16 +7,25 @@
 
     <groupId>py.edu.sipap</groupId>
     <artifactId>sipap-camel-integration</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>2.0-SNAPSHOT</version>
 
     <properties>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
         <camel.version>4.14.2</camel.version>
+        <jackson.version>2.18.2</jackson.version>
+
+        <!-- Cliente JMS compatible con Apache ActiveMQ Artemis -->
+        <artemis.version>2.40.0</artemis.version>
     </properties>
 
     <dependencies>
+
+        <!-- ================================================= -->
+        <!-- APACHE CAMEL - BASE HEREDADA DE LA TAREA 1       -->
+        <!-- ================================================= -->
 
         <!-- Apache Camel Core -->
         <dependency>
@@ -25,39 +34,100 @@
             <version>${camel.version}</version>
         </dependency>
 
-        <!-- Canal interno direct: -->
+        <!-- Canales internos direct: -->
         <dependency>
             <groupId>org.apache.camel</groupId>
             <artifactId>camel-direct</artifactId>
             <version>${camel.version}</version>
         </dependency>
 
-        <!-- Productores timer: -->
+        <!-- Productores timer: utilizados también para pruebas -->
         <dependency>
             <groupId>org.apache.camel</groupId>
             <artifactId>camel-timer</artifactId>
             <version>${camel.version}</version>
         </dependency>
 
-        <!-- Logs de Apache Camel -->
+        <!-- Logs -->
         <dependency>
             <groupId>org.apache.camel</groupId>
             <artifactId>camel-log</artifactId>
             <version>${camel.version}</version>
         </dependency>
 
-        <!-- Permite visualizar los logs de Apache Camel en la consola -->
+
+        <!-- ================================================= -->
+        <!-- TAREA 2 - API REST                                -->
+        <!-- ================================================= -->
+
+        <!-- REST DSL de Apache Camel -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-rest</artifactId>
+            <version>${camel.version}</version>
+        </dependency>
+
+        <!-- Servidor HTTP para exponer la API REST -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-netty-http</artifactId>
+            <version>${camel.version}</version>
+        </dependency>
+
+        <!-- Cliente HTTP para invocar al banco Mock -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-http</artifactId>
+            <version>${camel.version}</version>
+        </dependency>
+
+
+        <!-- ================================================= -->
+        <!-- TAREA 2 - ACTIVE MQ ARTEMIS / JMS                 -->
+        <!-- ================================================= -->
+
+        <!-- Componente JMS de Apache Camel -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-jms</artifactId>
+            <version>${camel.version}</version>
+        </dependency>
+
+        <!-- Cliente Apache ActiveMQ Artemis compatible con Jakarta JMS -->
+        <dependency>
+            <groupId>org.apache.activemq</groupId>
+            <artifactId>artemis-jakarta-client</artifactId>
+            <version>${artemis.version}</version>
+        </dependency>
+
+
+        <!-- ================================================= -->
+        <!-- JSON                                              -->
+        <!-- ================================================= -->
+
+        <!-- Jackson -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <!-- Integración Camel/Jackson -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-jackson</artifactId>
+            <version>${camel.version}</version>
+        </dependency>
+
+
+        <!-- ================================================= -->
+        <!-- LOGGING                                           -->
+        <!-- ================================================= -->
+
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
             <version>2.0.17</version>
-        </dependency>
-
-        <!-- Conversión de objetos Java a JSON -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-            <version>2.18.2</version>
         </dependency>
 
     </dependencies>
