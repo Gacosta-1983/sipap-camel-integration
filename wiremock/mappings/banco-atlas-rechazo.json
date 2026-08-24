@@ -1,0 +1,27 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "url": "/api/transferencias/atlas",
+    "bodyPatterns": [
+      {
+        "matchesJsonPath": {
+          "expression": "$.idTransaccion",
+          "equalTo": "TX-MOCK-RECHAZO-001"
+        }
+      }
+    ]
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "banco": "ATLAS",
+      "estado": "RECHAZADA",
+      "codigo": "51",
+      "mensaje": "Transferencia rechazada por el banco"
+    }
+  }
+}

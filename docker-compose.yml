@@ -1,0 +1,45 @@
+services:
+
+  artemis:
+    image: apache/activemq-artemis:2.40.0-alpine
+    container_name: sipap-artemis
+
+    environment:
+      ARTEMIS_USER: admin
+      ARTEMIS_PASSWORD: admin
+
+    ports:
+      - "61616:61616"
+      - "8161:8161"
+
+    volumes:
+      - artemis-data:/var/lib/artemis-instance
+
+    networks:
+      - sipap-network
+
+
+  wiremock:
+    image: wiremock/wiremock:3.13.2
+    container_name: sipap-wiremock
+
+    ports:
+      - "8080:8080"
+
+    volumes:
+      - ./wiremock:/home/wiremock
+
+    command:
+      - "--verbose"
+
+    networks:
+      - sipap-network
+
+
+volumes:
+  artemis-data:
+
+
+networks:
+  sipap-network:
+    driver: bridge

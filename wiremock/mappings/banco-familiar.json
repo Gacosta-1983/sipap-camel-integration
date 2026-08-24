@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "url": "/api/transferencias/familiar"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "banco": "FAMILIAR",
+      "estado": "PROCESADA",
+      "codigo": "00",
+      "mensaje": "Transferencia procesada correctamente"
+    }
+  }
+}

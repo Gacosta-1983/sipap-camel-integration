@@ -1,16 +1,26 @@
 package py.edu.sipap;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import com.fasterxml.jackson.databind.SerializationFeature;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
+import org.apache.camel.ExchangePattern;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.impl.DefaultCamelContext;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.Map;
+
+import py.edu.sipap.config.ArtemisConfig;
 import py.edu.sipap.generator.QrGenerator;
 import py.edu.sipap.model.ResultadoTransferencia;
 import py.edu.sipap.model.Transferencia;
+import py.edu.sipap.routes.BancoMockRoute;
+import py.edu.sipap.routes.RestApiRoute;
 import py.edu.sipap.translator.TransferenciaTranslator;
 import py.edu.sipap.validator.TransferenciaValidator;
 
@@ -20,9 +30,29 @@ public class Main {
 
         CamelContext context = new DefaultCamelContext();
 
+        // =============================================================
+        // TAREA 2 - CONEXION JMS CON APACHE ACTIVEMQ ARTEMIS
+        // =============================================================
+        ArtemisConfig.configurar(context);
+
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
 
+        // =============================================================
+        // TAREA 2
+        // RUTAS REST HACIA LOS BANCOS MOCK
+        // =============================================================
+        context.addRoutes(new BancoMockRoute());
+
+        // =============================================================
+        // TAREA 2
+        // API REST DE ENTRADA DE TRANSFERENCIAS
+        // =============================================================
+        context.addRoutes(new RestApiRoute());
+
+        // =============================================================
+        // RUTAS PRINCIPALES SIPAP
+        // =============================================================
         context.addRoutes(new RouteBuilder() {
 
             @Override
@@ -30,27 +60,21 @@ public class Main {
 
                 // =====================================================
                 // DEAD LETTER CHANNEL
-                // Maneja errores técnicos producidos durante
-                // parsing, transformación u otros errores no controlados.
                 // =====================================================
                 errorHandler(
                     deadLetterChannel("direct:dead-letter")
                         .maximumRedeliveries(0)
                 );
 
-
                 // =====================================================
                 // CASO 1 - ITAU VALIDO
                 // =====================================================
                 from("timer:caso1?repeatCount=1&delay=1000")
                     .routeId("caso-1-itau")
-
-                    // Correlation Identifier
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-001")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -68,21 +92,17 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // CASO 2 - ATLAS VALIDO
                 // =====================================================
                 from("timer:caso2?repeatCount=1&delay=3000")
                     .routeId("caso-2-atlas")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-002")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -100,21 +120,17 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // CASO 3 - FAMILIAR VALIDO
                 // =====================================================
                 from("timer:caso3?repeatCount=1&delay=5000")
                     .routeId("caso-3-familiar")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-003")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -132,21 +148,17 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // CASO 4 - BANCO DESCONOCIDO
                 // =====================================================
                 from("timer:caso4?repeatCount=1&delay=7000")
                     .routeId("caso-4-banco-desconocido")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-004")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -164,22 +176,17 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // CASO 5 - LONGITUD TLV INCORRECTA
-                // Este caso debe terminar en DEAD LETTER CHANNEL.
                 // =====================================================
                 from("timer:caso5?repeatCount=1&delay=9000")
                     .routeId("caso-5-tlv-invalido")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-005")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -196,9 +203,8 @@ public class Main {
                                 "ASUNCION"
                             );
 
-                        // Provocamos intencionalmente un TLV inválido.
-                        // El Tag 63 declara longitud 04,
-                        // pero quedan solamente 3 caracteres.
+                        // Eliminamos un carácter para provocar
+                        // intencionalmente un TLV incorrecto.
                         qr = qr.substring(
                             0,
                             qr.length() - 1
@@ -206,21 +212,17 @@ public class Main {
 
                         exchange.getMessage().setBody(qr);
                     })
-
                     .to("direct:sipap-in");
 
-
                 // =====================================================
-                // CASO 6 - MONTO >= 10.000.000
+                // CASO 6 - MONTO 10.000.000
                 // =====================================================
                 from("timer:caso6?repeatCount=1&delay=11000")
                     .routeId("caso-6-monto-maximo")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-006")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -238,21 +240,17 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // CASO 7 - CRC INCORRECTO
                 // =====================================================
                 from("timer:caso7?repeatCount=1&delay=13000")
                     .routeId("caso-7-crc-invalido")
-
                     .setHeader(
                         "id_transaccion",
                         constant("TX-TEST-007")
                     )
-
                     .process(exchange -> {
 
                         System.out.println();
@@ -271,9 +269,7 @@ public class Main {
                             )
                         );
                     })
-
                     .to("direct:sipap-in");
-
 
                 // =====================================================
                 // MEDIADOR SIPAP
@@ -281,21 +277,20 @@ public class Main {
                 from("direct:sipap-in")
                     .routeId("mediador-sipap")
 
-                    // =================================================
+                    // -------------------------------------------------
                     // WIRE TAP
-                    // Envía una copia del QR original a auditoría.
-                    // El flujo principal continúa normalmente.
-                    // =================================================
+                    // Copia del QR hacia auditoría
+                    // -------------------------------------------------
                     .wireTap("direct:auditoria")
 
                     .log(
                         "MEDIADOR recibe ${header.id_transaccion}: ${body}"
                     )
 
-                    // =================================================
+                    // -------------------------------------------------
                     // MESSAGE TRANSLATOR
-                    // QR TLV -> Modelo canónico Transferencia
-                    // =================================================
+                    // QR TLV -> Modelo Canónico
+                    // -------------------------------------------------
                     .process(exchange -> {
 
                         String qr =
@@ -334,100 +329,118 @@ public class Main {
                         );
                     })
 
-                    // =================================================
-                    // VALIDACION
-                    // =================================================
+                    // -------------------------------------------------
+                    // VALIDACION DE NEGOCIO SOBRE EL MODELO CANONICO
+                    // El monto se controla DESPUES de transformar el QR
+                    // y ANTES de publicar en Artemis.
+                    // -------------------------------------------------
                     .process(exchange -> {
 
                         Transferencia transferencia =
                             exchange.getMessage()
                                 .getBody(Transferencia.class);
 
+                        exchange.getMessage().setHeader("valida", true);
+
+                        Number montoCanonico =
+                            transferencia.getTransactionAmount();
+
+                        if (
+                            montoCanonico != null
+                            && montoCanonico.doubleValue() > 10000000d
+                        ) {
+
+                            exchange.getMessage().setHeader(
+                                "valida",
+                                false
+                            );
+
+                            exchange.getMessage().setHeader(
+                                "motivo_rechazo",
+                                "El monto supera máximo permitido"
+                            );
+
+                            System.out.println();
+                            System.out.println(
+                                "====== VALIDACION MONTO MODELO CANONICO ======"
+                            );
+                            System.out.println(
+                                "ID Transaccion: "
+                                + transferencia.getIdTransaccion()
+                            );
+                            System.out.println(
+                                "Monto canonico: "
+                                + montoCanonico
+                            );
+                            System.out.println(
+                                "Resultado: RECHAZADA antes de Artemis"
+                            );
+                            System.out.println(
+                                "Motivo: El monto supera máximo permitido"
+                            );
+                            System.out.println(
+                                "=============================================="
+                            );
+
+                            return;
+                        }
+
+                        /*
+                         * Conservamos las validaciones heredadas de Tarea 1
+                         * (por ejemplo CRC). La version anterior del validator
+                         * rechazaba tambien exactamente 10.000.000; esa regla
+                         * se neutraliza porque Tarea 2 exige aceptar <= 10M.
+                         */
                         try {
 
                             TransferenciaValidator.validar(
                                 transferencia
                             );
 
-                            exchange.getMessage()
-                                .setHeader(
-                                    "valida",
-                                    true
-                                );
-
                         } catch (IllegalArgumentException e) {
 
-                            // Error de negocio controlado.
-                            exchange.getMessage()
-                                .setHeader(
+                            boolean esReglaMontoAnterior =
+                                montoCanonico != null
+                                && montoCanonico.doubleValue() == 10000000d
+                                && e.getMessage() != null
+                                && e.getMessage().toLowerCase().contains("monto");
+
+                            if (!esReglaMontoAnterior) {
+
+                                exchange.getMessage().setHeader(
                                     "valida",
                                     false
                                 );
 
-                            exchange.getMessage()
-                                .setHeader(
+                                exchange.getMessage().setHeader(
                                     "motivo_rechazo",
                                     e.getMessage()
                                 );
+                            }
                         }
                     })
 
-                    // =================================================
-                    // MESSAGE FILTER + CONTENT-BASED ROUTER
-                    // =================================================
+                    // -------------------------------------------------
+                    // MESSAGE FILTER
+                    // Solo las transferencias validas llegan al broker.
+                    // -------------------------------------------------
                     .choice()
 
-                        // Mensaje inválido por regla de negocio
                         .when(
                             header("valida").isEqualTo(false)
                         )
                             .to("direct:rechazadas")
 
-                        // ITAU
-                        .when(
-                            simple(
-                                "${body.merchantAccountInformation.codigoEntidad} == '0015'"
-                            )
-                        )
-                            .to("direct:itau")
-
-                        // ATLAS
-                        .when(
-                            simple(
-                                "${body.merchantAccountInformation.codigoEntidad} == '0007'"
-                            )
-                        )
-                            .to("direct:atlas")
-
-                        // FAMILIAR
-                        .when(
-                            simple(
-                                "${body.merchantAccountInformation.codigoEntidad} == '0020'"
-                            )
-                        )
-                            .to("direct:familiar")
-
                         .otherwise()
-
-                            .setHeader(
-                                "motivo_rechazo",
-                                constant(
-                                    "Banco destino no reconocido"
-                                )
-                            )
-
-                            .to("direct:rechazadas")
+                            .to("direct:publicar-entrada")
 
                     .end();
 
-
                 // =====================================================
-                // AUDITORIA
-                // PATRON EIP: WIRE TAP
+                // AUDITORIA - WIRE TAP
                 // =====================================================
                 from("direct:auditoria")
                     .routeId("auditoria-sipap")
-
                     .process(exchange -> {
 
                         String idTransaccion =
@@ -461,18 +474,329 @@ public class Main {
                         );
                     });
 
+                // =====================================================
+                // COLA DE ENTRADA ARTEMIS - TRANSFERENCIAS ACEPTADAS
+                // =====================================================
+                from("direct:publicar-entrada")
+                    .routeId("publicador-jms-entrada")
+                    .process(exchange -> {
+
+                        Transferencia transferencia =
+                            exchange.getMessage()
+                                .getBody(Transferencia.class);
+
+                        String idTransaccion =
+                            transferencia.getIdTransaccion();
+
+                        exchange.getMessage().setHeader(
+                            "id_transaccion",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setHeader(
+                            "JMSCorrelationID",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setBody(
+                            objectMapper.writeValueAsString(
+                                transferencia
+                            )
+                        );
+
+                        System.out.println();
+                        System.out.println(
+                            ">>> PUBLICANDO EN ARTEMIS: sipap.entrada | "
+                            + idTransaccion
+                        );
+                    })
+                    .to(
+                        ExchangePattern.InOnly,
+                        "jms:queue:sipap.entrada"
+                    );
+
+                // =====================================================
+                // CONSUMIDOR DE COLA DE ENTRADA
+                // Valida fecha DESPUES de consumir desde Artemis.
+                // Solo si la fecha es correcta enruta al banco.
+                // =====================================================
+                from("jms:queue:sipap.entrada")
+                    .routeId("consumidor-entrada-jms")
+                    .process(exchange -> {
+
+                        String json =
+                            exchange.getMessage()
+                                .getBody(String.class);
+
+                        Transferencia transferencia =
+                            objectMapper.readValue(
+                                json,
+                                Transferencia.class
+                            );
+
+                        exchange.getMessage().setBody(
+                            transferencia
+                        );
+
+                        exchange.getMessage().setHeader(
+                            "id_transaccion",
+                            transferencia.getIdTransaccion()
+                        );
+
+                        String fechaTransaccion =
+                            exchange.getMessage().getHeader(
+                                "fecha_transaccion",
+                                String.class
+                            );
+
+                        /*
+                         * Los casos automáticos heredados de Tarea 1 no
+                         * traían fecha en header. Para conservarlos se toma
+                         * la fecha actual; las peticiones REST sí conservan
+                         * expresamente fecha_transaccion.
+                         */
+                        if (
+                            fechaTransaccion == null
+                            || fechaTransaccion.isBlank()
+                        ) {
+                            fechaTransaccion =
+                                LocalDate.now(
+                                    ZoneId.of("America/Asuncion")
+                                ).toString();
+
+                            exchange.getMessage().setHeader(
+                                "fecha_transaccion",
+                                fechaTransaccion
+                            );
+                        }
+
+                        boolean fechaValida = false;
+
+                        try {
+                            LocalDate recibida =
+                                LocalDate.parse(fechaTransaccion);
+
+                            LocalDate actual =
+                                LocalDate.now(
+                                    ZoneId.of("America/Asuncion")
+                                );
+
+                            fechaValida =
+                                recibida.equals(actual);
+
+                        } catch (DateTimeParseException e) {
+                            fechaValida = false;
+                        }
+
+                        exchange.getMessage().setHeader(
+                            "fecha_valida",
+                            fechaValida
+                        );
+
+                        System.out.println();
+                        System.out.println(
+                            "====== VALIDACION FECHA EN CONSUMIDOR ======"
+                        );
+                        System.out.println(
+                            "ID Transaccion: "
+                            + transferencia.getIdTransaccion()
+                        );
+                        System.out.println(
+                            "Fecha recibida: "
+                            + fechaTransaccion
+                        );
+                        System.out.println(
+                            "Zona horaria: America/Asuncion"
+                        );
+                        System.out.println(
+                            "Resultado fecha: "
+                            + (
+                                fechaValida
+                                    ? "VALIDA"
+                                    : "RECHAZADA"
+                            )
+                        );
+                        System.out.println(
+                            "============================================"
+                        );
+
+                        if (!fechaValida) {
+                            exchange.getMessage().setHeader(
+                                "motivo_rechazo",
+                                "La fecha de transaccion no coincide con la fecha actual"
+                            );
+                        }
+                    })
+
+                    .choice()
+
+                        .when(
+                            header("fecha_valida")
+                                .isEqualTo(false)
+                        )
+                            .to("direct:rechazadas")
+
+                        .when(
+                            simple(
+                                "${body.merchantAccountInformation.codigoEntidad} == '0015'"
+                            )
+                        )
+                            .to("direct:publicar-itau")
+
+                        .when(
+                            simple(
+                                "${body.merchantAccountInformation.codigoEntidad} == '0007'"
+                            )
+                        )
+                            .to("direct:publicar-atlas")
+
+                        .when(
+                            simple(
+                                "${body.merchantAccountInformation.codigoEntidad} == '0020'"
+                            )
+                        )
+                            .to("direct:publicar-familiar")
+
+                        .otherwise()
+                            .setHeader(
+                                "motivo_rechazo",
+                                constant(
+                                    "Banco destino no reconocido"
+                                )
+                            )
+                            .to("direct:rechazadas")
+
+                    .end();
+
+                // =====================================================
+                // PUBLICADORES JMS - ACTIVE MQ ARTEMIS
+                // El modelo canónico se serializa a JSON antes de enviarse
+                // a las colas para evitar depender de ObjectMessage.
+                // =====================================================
+                from("direct:publicar-itau")
+                    .routeId("publicador-jms-itau")
+                    .process(exchange -> {
+                        Transferencia transferencia =
+                            exchange.getMessage().getBody(Transferencia.class);
+
+                        String idTransaccion =
+                            transferencia.getIdTransaccion();
+
+                        exchange.getMessage().setHeader(
+                            "id_transaccion",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setHeader(
+                            "JMSCorrelationID",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setBody(
+                            objectMapper.writeValueAsString(transferencia)
+                        );
+
+                        System.out.println();
+                        System.out.println(
+                            ">>> PUBLICANDO EN ARTEMIS: sipap.itau | "
+                            + idTransaccion
+                        );
+                    })
+                    .to(ExchangePattern.InOnly, "jms:queue:sipap.itau");
+
+                from("direct:publicar-atlas")
+                    .routeId("publicador-jms-atlas")
+                    .process(exchange -> {
+                        Transferencia transferencia =
+                            exchange.getMessage().getBody(Transferencia.class);
+
+                        String idTransaccion =
+                            transferencia.getIdTransaccion();
+
+                        exchange.getMessage().setHeader(
+                            "id_transaccion",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setHeader(
+                            "JMSCorrelationID",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setBody(
+                            objectMapper.writeValueAsString(transferencia)
+                        );
+
+                        System.out.println();
+                        System.out.println(
+                            ">>> PUBLICANDO EN ARTEMIS: sipap.atlas | "
+                            + idTransaccion
+                        );
+                    })
+                    .to(ExchangePattern.InOnly, "jms:queue:sipap.atlas");
+
+                from("direct:publicar-familiar")
+                    .routeId("publicador-jms-familiar")
+                    .process(exchange -> {
+                        Transferencia transferencia =
+                            exchange.getMessage().getBody(Transferencia.class);
+
+                        String idTransaccion =
+                            transferencia.getIdTransaccion();
+
+                        exchange.getMessage().setHeader(
+                            "id_transaccion",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setHeader(
+                            "JMSCorrelationID",
+                            idTransaccion
+                        );
+
+                        exchange.getMessage().setBody(
+                            objectMapper.writeValueAsString(transferencia)
+                        );
+
+                        System.out.println();
+                        System.out.println(
+                            ">>> PUBLICANDO EN ARTEMIS: sipap.familiar | "
+                            + idTransaccion
+                        );
+                    })
+                    .to(ExchangePattern.InOnly, "jms:queue:sipap.familiar");
 
                 // =====================================================
                 // CONSUMIDOR ITAU
+                // TAREA 2:
+                // MODELO CANONICO -> REST MOCK -> RESPUESTA
                 // =====================================================
-                from("direct:itau")
-                    .routeId("consumidor-itau")
+                from("jms:queue:sipap.itau")
+                    .routeId("consumidor-itau-jms")
+                    .process(exchange -> {
+                        String json = exchange.getMessage().getBody(String.class);
+                        Transferencia transferencia =
+                            objectMapper.readValue(json, Transferencia.class);
+                        exchange.getMessage().setBody(transferencia);
+                        System.out.println();
+                        System.out.println(
+                            "<<< CONSUMIDO DESDE ARTEMIS: sipap.itau | "
+                            + transferencia.getIdTransaccion()
+                        );
+                    })
 
                     .process(exchange -> {
 
                         Transferencia transferencia =
                             exchange.getMessage()
                                 .getBody(Transferencia.class);
+
+                        // Conservamos el ID para correlación.
+                        exchange.getMessage()
+                            .setHeader(
+                                "id_transaccion",
+                                transferencia.getIdTransaccion()
+                            );
 
                         System.out.println();
                         System.out.println(
@@ -485,9 +809,41 @@ public class Main {
                             )
                         );
 
+                        // WireMock debe recibir JSON.
+                        exchange.getMessage()
+                            .setBody(
+                                objectMapper.writeValueAsString(
+                                    transferencia
+                                )
+                            );
+                    })
+
+                    // REQUEST-REPLY REST
+                    .to("direct:banco-mock-itau")
+
+                    .process(exchange -> {
+
+                        String idTransaccion =
+                            exchange.getMessage()
+                                .getHeader(
+                                    "id_transaccion",
+                                    String.class
+                                );
+
+                        String respuestaBanco =
+                            exchange.getMessage()
+                                .getBody(String.class);
+
+                        System.out.println();
+                        System.out.println(
+                            "====== RESPUESTA REST MOCK ITAU ======"
+                        );
+
+                        System.out.println(respuestaBanco);
+
                         ResultadoTransferencia resultado =
                             new ResultadoTransferencia(
-                                transferencia.getIdTransaccion(),
+                                idTransaccion,
                                 "PROCESADA",
                                 "Transferencia procesada exitosamente por ITAU"
                             );
@@ -511,18 +867,34 @@ public class Main {
                         );
                     });
 
-
                 // =====================================================
                 // CONSUMIDOR ATLAS
                 // =====================================================
-                from("direct:atlas")
-                    .routeId("consumidor-atlas")
+                from("jms:queue:sipap.atlas")
+                    .routeId("consumidor-atlas-jms")
+                    .process(exchange -> {
+                        String json = exchange.getMessage().getBody(String.class);
+                        Transferencia transferencia =
+                            objectMapper.readValue(json, Transferencia.class);
+                        exchange.getMessage().setBody(transferencia);
+                        System.out.println();
+                        System.out.println(
+                            "<<< CONSUMIDO DESDE ARTEMIS: sipap.atlas | "
+                            + transferencia.getIdTransaccion()
+                        );
+                    })
 
                     .process(exchange -> {
 
                         Transferencia transferencia =
                             exchange.getMessage()
                                 .getBody(Transferencia.class);
+
+                        exchange.getMessage()
+                            .setHeader(
+                                "id_transaccion",
+                                transferencia.getIdTransaccion()
+                            );
 
                         System.out.println();
                         System.out.println(
@@ -535,12 +907,73 @@ public class Main {
                             )
                         );
 
-                        ResultadoTransferencia resultado =
-                            new ResultadoTransferencia(
-                                transferencia.getIdTransaccion(),
-                                "PROCESADA",
-                                "Transferencia procesada exitosamente por ATLAS"
+                        exchange.getMessage()
+                            .setBody(
+                                objectMapper.writeValueAsString(
+                                    transferencia
+                                )
                             );
+                    })
+
+                    // REQUEST-REPLY REST
+                    .to("direct:banco-mock-atlas")
+
+                    .process(exchange -> {
+
+                        String idTransaccion =
+                            exchange.getMessage()
+                                .getHeader(
+                                    "id_transaccion",
+                                    String.class
+                                );
+
+                        String respuestaBanco =
+                            exchange.getMessage()
+                                .getBody(String.class);
+
+                        System.out.println();
+                        System.out.println(
+                            "====== RESPUESTA REST MOCK ATLAS ======"
+                        );
+
+                        System.out.println(respuestaBanco);
+
+                        Map<?, ?> respuestaMock =
+                            objectMapper.readValue(
+                                respuestaBanco,
+                                Map.class
+                            );
+
+                        String estadoBanco =
+                            respuestaMock.get("estado") != null
+                                ? respuestaMock.get("estado").toString()
+                                : "RECHAZADA";
+
+                        String mensajeBanco =
+                            respuestaMock.get("mensaje") != null
+                                ? respuestaMock.get("mensaje").toString()
+                                : "Respuesta del banco sin mensaje";
+
+                        ResultadoTransferencia resultado;
+
+                        if ("PROCESADA".equalsIgnoreCase(estadoBanco)) {
+
+                            resultado =
+                                new ResultadoTransferencia(
+                                    idTransaccion,
+                                    "PROCESADA",
+                                    "Transferencia procesada exitosamente por ATLAS"
+                                );
+
+                        } else {
+
+                            resultado =
+                                new ResultadoTransferencia(
+                                    idTransaccion,
+                                    "RECHAZADA",
+                                    mensajeBanco
+                                );
+                        }
 
                         exchange.getMessage()
                             .setBody(resultado);
@@ -561,18 +994,34 @@ public class Main {
                         );
                     });
 
-
                 // =====================================================
                 // CONSUMIDOR FAMILIAR
                 // =====================================================
-                from("direct:familiar")
-                    .routeId("consumidor-familiar")
+                from("jms:queue:sipap.familiar")
+                    .routeId("consumidor-familiar-jms")
+                    .process(exchange -> {
+                        String json = exchange.getMessage().getBody(String.class);
+                        Transferencia transferencia =
+                            objectMapper.readValue(json, Transferencia.class);
+                        exchange.getMessage().setBody(transferencia);
+                        System.out.println();
+                        System.out.println(
+                            "<<< CONSUMIDO DESDE ARTEMIS: sipap.familiar | "
+                            + transferencia.getIdTransaccion()
+                        );
+                    })
 
                     .process(exchange -> {
 
                         Transferencia transferencia =
                             exchange.getMessage()
                                 .getBody(Transferencia.class);
+
+                        exchange.getMessage()
+                            .setHeader(
+                                "id_transaccion",
+                                transferencia.getIdTransaccion()
+                            );
 
                         System.out.println();
                         System.out.println(
@@ -585,9 +1034,40 @@ public class Main {
                             )
                         );
 
+                        exchange.getMessage()
+                            .setBody(
+                                objectMapper.writeValueAsString(
+                                    transferencia
+                                )
+                            );
+                    })
+
+                    // REQUEST-REPLY REST
+                    .to("direct:banco-mock-familiar")
+
+                    .process(exchange -> {
+
+                        String idTransaccion =
+                            exchange.getMessage()
+                                .getHeader(
+                                    "id_transaccion",
+                                    String.class
+                                );
+
+                        String respuestaBanco =
+                            exchange.getMessage()
+                                .getBody(String.class);
+
+                        System.out.println();
+                        System.out.println(
+                            "===== RESPUESTA REST MOCK FAMILIAR ====="
+                        );
+
+                        System.out.println(respuestaBanco);
+
                         ResultadoTransferencia resultado =
                             new ResultadoTransferencia(
-                                transferencia.getIdTransaccion(),
+                                idTransaccion,
                                 "PROCESADA",
                                 "Transferencia procesada exitosamente por FAMILIAR"
                             );
@@ -611,10 +1091,8 @@ public class Main {
                         );
                     });
 
-
                 // =====================================================
                 // TRANSFERENCIAS RECHAZADAS
-                // Errores de validación / negocio
                 // =====================================================
                 from("direct:rechazadas")
                     .routeId("transferencias-rechazadas")
@@ -661,10 +1139,8 @@ public class Main {
                         );
                     });
 
-
                 // =====================================================
                 // DEAD LETTER CHANNEL
-                // Errores técnicos de parsing / transformación
                 // =====================================================
                 from("direct:dead-letter")
                     .routeId("dead-letter-channel")
@@ -686,8 +1162,10 @@ public class Main {
 
                         String motivo;
 
-                        if (exception != null
-                                && exception.getMessage() != null) {
+                        if (
+                            exception != null
+                            && exception.getMessage() != null
+                        ) {
 
                             motivo = exception.getMessage();
 
@@ -744,9 +1222,8 @@ public class Main {
             }
         });
 
-
         // =============================================================
-        // INICIO DE APACHE CAMEL
+        // INICIO APACHE CAMEL
         // =============================================================
         context.start();
 
@@ -755,11 +1232,23 @@ public class Main {
         );
 
         System.out.println(
-            " SIPAP - PRUEBAS AUTOMATICAS"
+            " SIPAP - TAREA 2"
         );
 
         System.out.println(
-            " 7 ESCENARIOS OBLIGATORIOS"
+            " APACHE CAMEL + ARTEMIS JMS + REST MOCK"
+        );
+
+        System.out.println(
+            " ITAU / ATLAS / FAMILIAR"
+        );
+
+        System.out.println(
+            " JMS ARTEMIS + REQUEST-REPLY ACTIVADOS"
+        );
+
+        System.out.println(
+            " COLA ENTRADA ARTEMIS: sipap.entrada"
         );
 
         System.out.println(
@@ -771,12 +1260,15 @@ public class Main {
         );
 
         System.out.println(
+            " API REST ACTIVA: POST http://localhost:8081/api/transferencias"
+        );
+
+        System.out.println(
             "=============================================="
         );
 
-        // Tiempo suficiente para ejecutar todos los casos.
-        Thread.sleep(17000);
-
-        context.stop();
+        // Mantiene Camel activo para permitir pruebas manuales de la API REST.
+        // Para detener la aplicación usar Ctrl + C.
+        Thread.currentThread().join();
     }
 }

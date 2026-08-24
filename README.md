@@ -1,18 +1,25 @@
-# Integración SIPAP con Apache Camel
+# Integración SIPAP con Apache Camel – Tarea 2
+
+## Integrantes
+
+- Gustavo Acosta
+- Saulo Cáceres
+
+---
 
 ## Descripción del proyecto
 
-Este proyecto implementa una simulación de integración bancaria basada en SIPAP utilizando **Java 21**, **Apache Camel 4.14.2** y **Maven**.
+Este proyecto implementa una simulación de integración bancaria basada en SIPAP utilizando Java 21, Apache Camel 4.14.2, Apache ActiveMQ Artemis, JMS, WireMock, Docker y Maven.
 
-El objetivo es demostrar el funcionamiento de un mediador de integración capaz de recibir transferencias representadas mediante mensajes QR en formato **TLV (Tag-Length-Value)**, transformarlas a un modelo canónico, validar sus datos y direccionarlas hacia distintas entidades financieras.
+La solución recibe transferencias mediante una API REST, conserva los metadatos de la operación, interpreta el QR en formato TLV (Tag-Length-Value), transforma la información a un modelo canónico, aplica reglas de negocio, publica las transferencias aceptadas en colas de Apache ActiveMQ Artemis y finalmente simula la integración REST con los bancos destinatarios mediante WireMock.
 
-Para la simulación se utilizan tres entidades:
+### Entidades simuladas
 
 - ITAU — código `0015`
 - ATLAS — código `0007`
 - FAMILIAR — código `0020`
 
-Además, se implementan diferentes **Enterprise Integration Patterns (EIP)** mediante Apache Camel.
+La implementación extiende la funcionalidad desarrollada en la Tarea 1 y mantiene el parser TLV, el modelo canónico, las validaciones del QR y el enrutamiento por entidad financiera.
 
 ---
 
@@ -20,394 +27,539 @@ Además, se implementan diferentes **Enterprise Integration Patterns (EIP)** med
 
 - Java 21
 - Apache Camel 4.14.2
-- Apache Maven
+- Apache ActiveMQ Artemis
+- JMS
+- WireMock 3.13.2
+- Docker
+- Docker Compose
+- Maven
 - Jackson Databind
 - SLF4J Simple
 - Visual Studio Code
-- Git
-- GitHub
 
 ---
 
 # Arquitectura general
 
-El sistema utiliza Apache Camel como mediador entre los productores de mensajes y los consumidores bancarios.
+El flujo principal implementado es:
 
 ```text
-                     ┌──────────────────────┐
-                     │      PRODUCTOR       │
-                     │       QR / TLV       │
-                     └──────────┬───────────┘
-                                │
-                                ▼
-                         direct:sipap-in
-                                │
-                  ┌─────────────┴─────────────┐
-                  │                           │
-                  │ Wire Tap                  │
-                  ▼                           ▼
-             AUDITORÍA                MESSAGE TRANSLATOR
-          direct:auditoria               TLV → Modelo
-                                           Canónico
-                                              │
-                                              ▼
-                                          VALIDATOR
-                                              │
-                              ┌───────────────┴──────────────┐
-                              │                              │
-                            Válida                        Inválida
-                              │                              │
-                              ▼                              ▼
-                     CONTENT-BASED ROUTER             direct:rechazadas
-                       /       |       \
-                      /        |        \
-                     ▼         ▼         ▼
-                   ITAU      ATLAS    FAMILIAR
-                     │         │         │
-                     ▼         ▼         ▼
-                PROCESADA  PROCESADA  PROCESADA
+Cliente REST
+     |
+     | POST /api/transferencias
+     v
+Apache Camel REST API
+     |
+     | contrato JSON + idempotencia
+     v
+Mediador SIPAP
+     |
+     | QR TLV
+     v
+Message Translator
+     |
+     v
+Modelo canónico Transferencia
+     |
+     | validación de reglas de negocio
+     | monto <= 10.000.000
+     v
+Apache ActiveMQ Artemis
+     |
+     v
+sipap.entrada
+     |
+     | consumo + validación de fecha
+     v
+Content Based Router
+     |
+     +----------------+----------------+----------------+
+     |                |                |
+     v                v                v
+ sipap.itau       sipap.atlas     sipap.familiar
+     |                |                |
+     v                v                v
+ Consumidor       Consumidor       Consumidor
+     |                |                |
+     +---------- REST Request-Reply ---+
+                      |
+                      v
+                   WireMock
+                      |
+                      v
+                Resultado final
+```
 
+El diagrama completo de la arquitectura se encuentra en:
 
-Error técnico de parsing
-          │
-          ▼
-  DEAD LETTER CHANNEL
-          │
-          ▼
-  direct:dead-letter
-          │
-          ▼
-      RECHAZADA
+```text
+evidencias/34_Arquitectura_SIPAP_con_Apache_Camel.png
 ```
 
 ---
 
-# Formato QR TLV
+# API REST de entrada
 
-Los mensajes de transferencia se representan mediante una cadena TLV.
-
-TLV significa:
-
-- **Tag:** identifica el campo.
-- **Length:** indica la longitud del valor.
-- **Value:** contiene el valor correspondiente.
-
-Ejemplo:
+## Endpoint
 
 ```text
-00020101021232400014py.gov.bcp.sip0104001502101234567890...
+POST http://localhost:8081/api/transferencias
 ```
 
-El proyecto interpreta estos campos y los transforma a una representación interna de la transferencia.
+## Content-Type
+
+```text
+application/json
+```
+
+## Ejemplo de petición
+
+```json
+{
+  "id_transaccion": "TX000001",
+  "fecha_transaccion": "2026-08-24",
+  "qr": "00020101021232400014py.gov.bcp.sip01040015021012345678905204573153036005405150005802PY5910JUAN PEREZ6008ASUNCION6304A1B2",
+  "monto": "15000"
+}
+```
+
+> IMPORTANTE: `fecha_transaccion` debe corresponder a la fecha actual de ejecución de la prueba, debido a que el consumidor valida la fecha utilizando la zona horaria `America/Asuncion`.
+
+La cadena `qr` se recibe sin modificar y posteriormente se entrega al parser/translator de la solución.
+
+---
+
+# Respuesta aceptada
+
+Cuando la solicitud supera las validaciones iniciales y es publicada correctamente en Artemis:
+
+```json
+{
+  "id_transaccion": "TX000001",
+  "estado": "ACEPTADA_PARA_PROCESAMIENTO",
+  "mensaje": "Transferencia enviada a la cola"
+}
+```
+
+---
+
+# Respuesta rechazada por regla de monto
+
+```json
+{
+  "id_transaccion": "TX000001",
+  "estado": "RECHAZADA",
+  "mensaje": "El monto supera máximo permitido"
+}
+```
+
+---
+
+# Respuesta por transacción duplicada
+
+```json
+{
+  "id_transaccion": "TX000001",
+  "estado": "RECHAZADA",
+  "mensaje": "Transaccion duplicada: id_transaccion ya procesado"
+}
+```
 
 ---
 
 # Modelo canónico
 
-Después de interpretar el mensaje TLV, el sistema lo transforma a un objeto `Transferencia`.
+El QR recibido se interpreta mediante el parser TLV y se transforma a un objeto `Transferencia`.
 
-Ejemplo:
+Entre los datos utilizados se encuentran:
 
-```json
-{
-  "idTransaccion": "TX-TEST-001",
-  "payloadFormatIndicator": "01",
-  "pointOfInitiationMethod": "12",
-  "merchantAccountInformation": {
-    "globallyUniqueIdentifier": "py.gov.bcp.sip",
-    "codigoEntidad": "0015",
-    "numeroCuenta": "1234567890"
-  },
-  "merchantCategoryCode": "5731",
-  "transactionCurrency": "600",
-  "transactionAmount": 15000,
-  "countryCode": "PY",
-  "merchantName": "JUAN PEREZ",
-  "merchantCity": "ASUNCION",
-  "crc": "A1B2"
-}
-```
+- `idTransaccion`
+- identificador de formato del payload
+- método de iniciación
+- información de la cuenta del comercio
+- código de entidad financiera
+- `transactionAmount`
+- moneda
+- país
+- nombre del comercio
+- ciudad
+- CRC
 
-El modelo canónico permite que los consumidores trabajen con una estructura común sin necesidad de interpretar directamente el mensaje TLV.
+La lógica de integración trabaja con el modelo canónico y evita acoplar directamente el parser y las clases de dominio a JMS o Apache ActiveMQ Artemis.
 
 ---
 
-# Patrones EIP implementados
+# Validación del monto
+
+La regla de monto se aplica después de transformar el QR al modelo canónico y antes de publicar la transferencia en Artemis.
+
+## Regla implementada
+
+```text
+monto <= 10.000.000  -> puede publicarse
+monto >  10.000.000  -> RECHAZADA
+```
+
+Mensaje exacto de rechazo:
+
+```text
+El monto supera máximo permitido
+```
+
+## Casos comprobados
+
+```text
+10.000.000 -> ACEPTADA_PARA_PROCESAMIENTO
+10.000.001 -> RECHAZADA
+```
+
+Una transferencia rechazada por esta regla no debe continuar hacia el broker.
+
+---
+
+# Apache ActiveMQ Artemis
+
+El broker se ejecuta mediante Docker y Apache Camel se conecta utilizando JMS.
+
+## Colas utilizadas
+
+| Cola | Responsabilidad |
+|---|---|
+| `sipap.entrada` | Cola de entrada para transferencias aceptadas |
+| `sipap.itau` | Transferencias destinadas a ITAU |
+| `sipap.atlas` | Transferencias destinadas a ATLAS |
+| `sipap.familiar` | Transferencias destinadas a FAMILIAR |
+
+Las colas utilizadas son punto a punto (`ANYCAST`).
+
+La consola administrativa de Artemis se encuentra en:
+
+```text
+http://localhost:8161/console/artemis
+```
+
+En la consola se pueden comprobar las colas, conexiones, consumidores y mensajes administrados por el broker.
+
+---
+
+# Validación de fecha en consumidor
+
+La validación de `fecha_transaccion` se realiza después de consumir la transferencia desde `sipap.entrada`.
+
+## Zona horaria utilizada
+
+```text
+America/Asuncion
+```
+
+## Regla
+
+```text
+fecha_transaccion == fecha actual -> continúa el procesamiento
+
+fecha_transaccion != fecha actual -> RECHAZADA
+```
+
+Ejemplo de rechazo:
+
+```json
+{
+  "idTransaccion": "TX-FINAL-FECHA-INVALIDA-002",
+  "estado": "RECHAZADA",
+  "mensaje": "La fecha de transaccion no coincide con la fecha actual"
+}
+```
+
+El banco mock solamente es invocado cuando la validación de fecha resulta exitosa.
+
+---
+
+# Enrutamiento por banco
+
+Después de consumir la transferencia desde `sipap.entrada`, Apache Camel utiliza el código de entidad del modelo canónico para determinar el banco destinatario.
+
+```text
+0015 -> sipap.itau
+0007 -> sipap.atlas
+0020 -> sipap.familiar
+```
+
+Una entidad bancaria no reconocida produce una transferencia rechazada con el motivo correspondiente.
+
+Este comportamiento representa la aplicación del patrón **Content Based Router**.
+
+---
+
+# WireMock – Bancos simulados
+
+WireMock se ejecuta mediante Docker en:
+
+```text
+http://localhost:8080
+```
+
+## Mappings configurados
+
+```text
+wiremock/mappings/banco-itau.json
+wiremock/mappings/banco-atlas.json
+wiremock/mappings/banco-familiar.json
+wiremock/mappings/banco-atlas-rechazo.json
+```
+
+## Endpoints
+
+```text
+POST /api/transferencias/itau
+POST /api/transferencias/atlas
+POST /api/transferencias/familiar
+```
+
+---
+
+# Ejemplo de respuesta exitosa
+
+```json
+{
+  "banco": "ITAU",
+  "estado": "PROCESADA",
+  "codigo": "00",
+  "mensaje": "Transferencia procesada correctamente"
+}
+```
+
+---
+
+# Ejemplo de respuesta rechazada
+
+Para el caso de prueba:
+
+```text
+TX-MOCK-RECHAZO-001
+```
+
+ATLAS devuelve:
+
+```json
+{
+  "banco": "ATLAS",
+  "estado": "RECHAZADA",
+  "codigo": "51",
+  "mensaje": "Transferencia rechazada por el banco"
+}
+```
+
+Camel interpreta la respuesta recibida y genera un resultado final asociado con el mismo identificador de transacción.
+
+---
+
+# Patrones Enterprise Integration Patterns aplicados
+
+La solución utiliza distintos patrones de integración para organizar el flujo de mensajes y desacoplar sus componentes.
 
 ## 1. Message Channel
 
-Apache Camel utiliza canales `direct:` para comunicar las diferentes partes de la integración.
+Se utilizan canales internos de Apache Camel y canales externos JMS.
 
-Ejemplos:
+### Canales internos
 
 ```text
 direct:sipap-in
-direct:itau
-direct:atlas
-direct:familiar
 direct:auditoria
 direct:rechazadas
 direct:dead-letter
 ```
 
-Esto permite desacoplar las distintas etapas del procesamiento.
-
----
-
-## 2. Pipes and Filters
-
-La transferencia atraviesa diferentes etapas de procesamiento:
+### Canales externos
 
 ```text
-QR
- ↓
-Parser
- ↓
-Message Translator
- ↓
-Validator
- ↓
-Router
- ↓
-Consumidor
+jms:queue:sipap.entrada
+jms:queue:sipap.itau
+jms:queue:sipap.atlas
+jms:queue:sipap.familiar
 ```
 
-Cada etapa cumple una responsabilidad específica.
+Los canales internos coordinan el procesamiento dentro de Camel, mientras que Artemis permite desacoplar productores y consumidores mediante colas JMS.
 
 ---
 
-## 3. Message Translator
+## 2. Idempotent Receiver
 
-El mensaje QR original se encuentra en formato TLV.
-
-El `TransferenciaTranslator` convierte este mensaje a un objeto `Transferencia`, utilizado como modelo canónico por el resto de la aplicación.
-
-```text
-QR TLV
-   ↓
-TransferenciaTranslator
-   ↓
-Modelo Canónico
-```
-
----
-
-## 4. Content-Based Router
-
-Apache Camel analiza el código de entidad contenido en el modelo canónico y decide qué consumidor debe recibir la transferencia.
-
-```text
-0015 → ITAU
-0007 → ATLAS
-0020 → FAMILIAR
-```
-
-El direccionamiento se realiza mediante `choice()` y `when()`.
-
----
-
-## 5. Message Filter
-
-Antes de enviar una transferencia al banco correspondiente se verifican las reglas de validación.
-
-Los mensajes inválidos son separados del flujo normal y enviados a:
-
-```text
-direct:rechazadas
-```
-
-Entre las validaciones implementadas se encuentran:
-
-- Entidad bancaria válida.
-- Monto permitido.
-- CRC esperado.
-- Integridad de los datos.
-
----
-
-## 6. Correlation Identifier
-
-Cada transferencia posee un identificador único.
+La API evita que un mismo `id_transaccion` sea aceptado más de una vez durante la ejecución de la aplicación.
 
 Ejemplo:
 
 ```text
-TX-TEST-001
-TX-TEST-002
-TX-TEST-003
+TX-IDEMP-001 - primera solicitud
+-> ACEPTADA_PARA_PROCESAMIENTO
+
+TX-IDEMP-001 - segunda solicitud
+-> RECHAZADA
+-> Transaccion duplicada: id_transaccion ya procesado
 ```
 
-Este identificador se mantiene durante las diferentes etapas del flujo y permite rastrear una operación de principio a fin.
+Para esta práctica, el repositorio de idempotencia es simple y se mantiene localmente en memoria.
+
+### Limitación
+
+Al reiniciar la aplicación, el registro de identificadores procesados se reinicia y no se comparte entre múltiples instancias.
 
 ---
 
-## 7. Wire Tap
+## 3. Correlation Identifier
 
-El patrón **Wire Tap** permite enviar una copia del mensaje original a una ruta de auditoría sin interrumpir el procesamiento principal.
+El campo `id_transaccion` se conserva durante todo el flujo de integración.
+
+Ejemplo:
 
 ```text
-                 ┌──→ AUDITORÍA
-                 │
-TRANSFERENCIA ────┤
-                 │
-                 └──→ PROCESAMIENTO NORMAL
+API REST
+TX-FINAL-FECHA-VALIDA-004
+        |
+        v
+sipap.entrada
+TX-FINAL-FECHA-VALIDA-004
+        |
+        v
+sipap.itau
+TX-FINAL-FECHA-VALIDA-004
+        |
+        v
+WireMock ITAU
+TX-FINAL-FECHA-VALIDA-004
+        |
+        v
+Resultado final
+TX-FINAL-FECHA-VALIDA-004
 ```
 
-La implementación utiliza:
+También se utiliza como `JMSCorrelationID` durante la publicación JMS.
+
+De esta forma es posible relacionar la solicitud inicial con los mensajes publicados, el procesamiento del consumidor y el resultado final.
+
+---
+
+## 4. Request-Reply
+
+Los consumidores invocan el endpoint REST correspondiente al banco mock y esperan su respuesta.
+
+Ejemplo:
+
+```text
+Consumidor ITAU
+      |
+      | POST
+      v
+WireMock ITAU
+      |
+      | JSON respuesta
+      v
+Consumidor ITAU
+      |
+      v
+ResultadoTransferencia
+```
+
+La respuesta del banco se procesa y se asocia con la transferencia original mediante `id_transaccion`.
+
+---
+
+# Patrones adicionales
+
+Además de los patrones principales, la solución utiliza:
+
+- **Message Translator:** transforma el QR TLV al modelo canónico.
+- **Content Based Router:** selecciona el banco según `codigoEntidad`.
+- **Message Filter:** evita continuar el procesamiento de transferencias inválidas.
+- **Wire Tap:** permite realizar auditoría sin modificar el flujo principal.
+- **Dead Letter Channel:** maneja excepciones técnicas y genera un resultado rechazado.
+
+El resumen gráfico de los patrones se encuentra en:
+
+```text
+evidencias/33_Patrones_EIP_Apache_Camel.png
+```
+
+---
+
+# Auditoría mediante Wire Tap
+
+Se utiliza:
 
 ```java
-.wireTap("direct:auditoria")
+wireTap("direct:auditoria")
 ```
 
-La auditoría registra:
+para enviar una copia del intercambio hacia una ruta de auditoría.
 
-- ID de la transacción.
-- QR original recibido.
+Esto permite registrar información relacionada con el procesamiento sin modificar ni bloquear el flujo principal de la transferencia.
 
 ---
 
-## 8. Dead Letter Channel
+# Dead Letter Channel
 
-Los errores técnicos producidos durante el procesamiento son enviados a una ruta especial.
+Las excepciones técnicas son redirigidas a:
 
 ```text
-Error técnico
-     ↓
-Dead Letter Channel
-     ↓
 direct:dead-letter
 ```
 
-Por ejemplo, si una cadena TLV indica una longitud que no coincide con los datos disponibles, el parser genera una excepción.
+La ruta registra:
 
-El Dead Letter Channel captura el error y genera una respuesta controlada:
+- `id_transaccion`
+- causa técnica
+- estado final `RECHAZADA`
+
+Ejemplo:
 
 ```json
 {
-  "idTransaccion": "TX-TEST-005",
+  "idTransaccion": "TX-TEST-007",
   "estado": "RECHAZADA",
-  "mensaje": "Longitud incorrecta para el tag 63"
-}
-```
-
-Esto evita que un mensaje defectuoso interrumpa el sistema completo.
-
----
-
-# Consumidores
-
-El proyecto implementa tres consumidores bancarios.
-
-| Entidad | Código |
-|---|---|
-| ITAU | `0015` |
-| ATLAS | `0007` |
-| FAMILIAR | `0020` |
-
-Cada consumidor recibe el **modelo canónico**, no el QR TLV original.
-
-Cuando la operación es válida devuelve un resultado como:
-
-```json
-{
-  "estado": "PROCESADA"
+  "mensaje": "Checksum inválido. Se esperaba A1B2"
 }
 ```
 
 ---
 
-# Casos de prueba
+# Ejecución con Docker
 
-El proyecto incluye siete escenarios automáticos.
+Desde la raíz del proyecto ejecutar:
 
-| Caso | Escenario | Resultado esperado |
-|---|---|---|
-| 1 | Transferencia válida ITAU | PROCESADA |
-| 2 | Transferencia válida ATLAS | PROCESADA |
-| 3 | Transferencia válida FAMILIAR | PROCESADA |
-| 4 | Banco desconocido | RECHAZADA |
-| 5 | Longitud TLV incorrecta | DEAD LETTER / RECHAZADA |
-| 6 | Monto igual a 10.000.000 | RECHAZADA |
-| 7 | CRC inválido | RECHAZADA |
-
----
-
-# Resultados obtenidos
-
-## Caso 1 — ITAU
-
-```text
-TX-TEST-001
-Código entidad: 0015
-Monto: 15000
-Resultado: PROCESADA
+```powershell
+docker compose up -d
 ```
 
-## Caso 2 — ATLAS
+Luego verificar:
 
-```text
-TX-TEST-002
-Código entidad: 0007
-Monto: 25000
-Resultado: PROCESADA
+```powershell
+docker compose ps
 ```
 
-## Caso 3 — FAMILIAR
+Deben encontrarse activos:
 
 ```text
-TX-TEST-003
-Código entidad: 0020
-Monto: 35000
-Resultado: PROCESADA
+sipap-artemis
+sipap-wiremock
 ```
 
-## Caso 4 — Banco desconocido
+Para reiniciar WireMock después de agregar o modificar mappings:
 
-```text
-TX-TEST-004
-Código entidad: 9999
-Resultado: RECHAZADA
-Motivo: Banco destino desconocido: 9999
-```
-
-## Caso 5 — TLV incorrecto
-
-```text
-TX-TEST-005
-Resultado: RECHAZADA
-Dead Letter Channel: ACTIVADO
-Motivo: Longitud incorrecta para el tag 63
-```
-
-## Caso 6 — Monto máximo
-
-```text
-TX-TEST-006
-Monto: 10000000
-Resultado: RECHAZADA
-Motivo: El monto supera o iguala el máximo permitido
-```
-
-## Caso 7 — CRC inválido
-
-```text
-TX-TEST-007
-CRC: XXXX
-Resultado: RECHAZADA
-Motivo: Checksum inválido. Se esperaba A1B2
+```powershell
+docker compose restart wiremock
 ```
 
 ---
 
 # Compilación
 
-Desde la carpeta raíz del proyecto ejecutar:
+Ejecutar:
 
-```bash
+```powershell
 mvn clean compile
 ```
 
-Una compilación correcta debe finalizar con:
+Resultado esperado:
 
 ```text
 BUILD SUCCESS
@@ -415,226 +567,326 @@ BUILD SUCCESS
 
 ---
 
-# Ejecución
+# Ejecución de Apache Camel
 
-La clase principal del proyecto es:
+Ejecutar:
 
-```text
-py.edu.sipap.Main
+```powershell
+mvn exec:java "-Dexec.mainClass=py.edu.sipap.Main"
 ```
 
-Al iniciar correctamente Apache Camel se muestran las rutas disponibles y los siete escenarios se ejecutan automáticamente.
+Al iniciar correctamente, la aplicación muestra información similar a:
 
-La aplicación permanece activa durante aproximadamente 17 segundos para permitir la ejecución de todos los casos.
+```text
+SIPAP - TAREA 2
+APACHE CAMEL + ARTEMIS JMS + REST MOCK
+ITAU / ATLAS / FAMILIAR
+JMS ARTEMIS + REQUEST-REPLY ACTIVADOS
+COLA ENTRADA ARTEMIS: sipap.entrada
+WIRE TAP DE AUDITORIA ACTIVADO
+DEAD LETTER CHANNEL ACTIVADO
+API REST ACTIVA: POST http://localhost:8081/api/transferencias
+```
+
+Para detener la aplicación:
+
+```text
+Ctrl + C
+```
 
 ---
 
-# Estructura del proyecto
+# Pruebas manuales reproducibles
+
+## 1. Transferencia válida
+
+> Antes de ejecutar esta prueba, reemplazar `fecha_transaccion` por la fecha actual en Paraguay.
+
+```powershell
+Invoke-RestMethod `
+  -Uri "http://localhost:8081/api/transferencias" `
+  -Method POST `
+  -ContentType "application/json" `
+  -Body '{
+    "id_transaccion":"TX-PRUEBA-001",
+    "fecha_transaccion":"2026-08-24",
+    "qr":"00020101021232400014py.gov.bcp.sip01040015021012345678905204573153036005405150005802PY5910JUAN PEREZ6008ASUNCION6304A1B2",
+    "monto":"15000"
+  }'
+```
+
+Resultado inicial esperado:
+
+```text
+ACEPTADA_PARA_PROCESAMIENTO
+```
+
+Posteriormente, el consumidor procesa la transferencia mediante ITAU y WireMock devuelve:
+
+```text
+PROCESADA
+```
+
+---
+
+## 2. Monto exactamente igual al máximo
+
+```text
+monto = 10000000
+```
+
+Resultado:
+
+```text
+ACEPTADA_PARA_PROCESAMIENTO
+```
+
+---
+
+## 3. Monto superior al máximo
+
+```text
+monto = 10000001
+```
+
+Resultado:
+
+```text
+RECHAZADA
+El monto supera máximo permitido
+```
+
+---
+
+## 4. Fecha incorrecta
+
+Utilizar una fecha diferente a la fecha actual.
+
+Resultado en consumidor:
+
+```text
+RECHAZADA
+La fecha de transaccion no coincide con la fecha actual
+```
+
+---
+
+## 5. Idempotencia
+
+Enviar dos veces exactamente el mismo:
+
+```text
+id_transaccion = TX-IDEMP-001
+```
+
+Primera solicitud:
+
+```text
+ACEPTADA_PARA_PROCESAMIENTO
+```
+
+Segunda solicitud:
+
+```text
+RECHAZADA
+Transaccion duplicada: id_transaccion ya procesado
+```
+
+---
+
+## 6. Banco mock exitoso
+
+ITAU devuelve:
+
+```text
+PROCESADA
+codigo 00
+Transferencia procesada correctamente
+```
+
+---
+
+## 7. Banco mock rechazado
+
+Caso:
+
+```text
+TX-MOCK-RECHAZO-001
+```
+
+ATLAS devuelve:
+
+```text
+RECHAZADA
+codigo 51
+Transferencia rechazada por el banco
+```
+
+---
+
+## 8. QR/CRC inválido
+
+Resultado:
+
+```text
+RECHAZADA
+Checksum inválido
+```
+
+---
+
+## 9. Banco desconocido
+
+Resultado:
+
+```text
+RECHAZADA
+Banco destino no reconocido
+```
+
+---
+
+# Evidencias
+
+La carpeta:
+
+```text
+evidencias/
+```
+
+contiene las capturas que demuestran el funcionamiento de la solución.
+
+Entre las pruebas documentadas se encuentran:
+
+- estructura del proyecto;
+- compilación Maven exitosa;
+- inicio de rutas Apache Camel;
+- procesamiento de transferencias por ITAU;
+- procesamiento por ATLAS;
+- procesamiento por FAMILIAR;
+- rechazo de banco desconocido;
+- validación TLV;
+- validación de monto;
+- validación CRC;
+- Wire Tap;
+- Dead Letter Channel;
+- arquitectura;
+- mappings de WireMock;
+- colas de Artemis;
+- conexiones de Artemis;
+- consumidores de Artemis;
+- Docker Desktop;
+- Docker Compose;
+- API REST;
+- validación de fecha;
+- idempotencia;
+- publicación y consumo JMS;
+- Correlation Identifier;
+- Request-Reply;
+- patrones EIP;
+- arquitectura final.
+
+---
+
+# Evidencias finales
+
+Las evidencias finales se encuentran numeradas dentro de la carpeta `evidencias/`.
+
+```text
+14_wiremock_3_mappings.png
+15_artemis_queues.png
+16_artemis_connections.png
+17_artemis_consumers.png
+18_docker_desktop_contenedores.png
+19_docker_compose_ps.png
+20_compilacion_final_build_success.png
+21_ejecucion_validaciones_finales.png
+22_api_rest_solicitud_aceptada.png
+23_monto_supera_maximo_rechazado.png
+24_prueba_fecha_transaccion.png
+25_fecha_invalida_rechazada_consumidor.png
+26_fecha_invalida_api_rest.png
+27_idempotencia_transaccion_duplicada.png
+28_fecha_valida_aceptada_procesamiento.png
+29_resultado_final_itau_procesada.png
+30_artemis_colas_jms_finales.png
+31_publicacion_consumo_artemis.png
+32_flujo_final_rest_jms_itau.png
+33_Patrones_EIP_Apache_Camel.png
+34_Arquitectura_SIPAP_con_Apache_Camel.png
+```
+
+Las evidencias `01` a `13` corresponden a las pruebas funcionales iniciales del proyecto, incluyendo estructura, compilación, inicio de Apache Camel, procesamiento por las entidades bancarias, validaciones, Wire Tap, Dead Letter Channel y arquitectura inicial.
+
+Las evidencias `14` a `34` documentan la implementación final de la Tarea 2, incluyendo WireMock, Apache ActiveMQ Artemis, JMS, API REST, validaciones de monto y fecha, idempotencia, publicación y consumo de mensajes, procesamiento Request-Reply, patrones Enterprise Integration Patterns y la arquitectura final de la solución.
+
+---
+
+# Estructura principal
 
 ```text
 sipap-camel-integration/
-│
-├── evidencias/
-│
-├── src/
-│   └── main/
-│       └── java/
-│           └── py/
-│               └── edu/
-│                   └── sipap/
-│                       ├── generator/
-│                       │   └── QrGenerator.java
-│                       ├── model/
-│                       │   ├── MerchantAccountInformation.java
-│                       │   ├── ResultadoTransferencia.java
-│                       │   └── Transferencia.java
-│                       ├── parser/
-│                       │   └── TlvParser.java
-│                       ├── translator/
-│                       │   └── TransferenciaTranslator.java
-│                       ├── validator/
-│                       │   └── TransferenciaValidator.java
-│                       └── Main.java
-│
-├── pom.xml
-├── .gitignore
-└── README.md
+|
+|-- src/main/java/py/edu/sipap/
+|   |
+|   |-- config/
+|   |-- generator/
+|   |-- model/
+|   |-- parser/
+|   |
+|   |-- routes/
+|   |   |-- BancoMockRoute.java
+|   |   `-- RestApiRoute.java
+|   |
+|   |-- translator/
+|   |-- validator/
+|   `-- Main.java
+|
+|-- wiremock/
+|   `-- mappings/
+|       |-- banco-itau.json
+|       |-- banco-atlas.json
+|       |-- banco-familiar.json
+|       `-- banco-atlas-rechazo.json
+|
+|-- evidencias/
+|
+|-- docker-compose.yml
+|-- pom.xml
+`-- README.md
 ```
 
 ---
 
-# Flujo de una transferencia
+# Consideraciones de diseño
 
-Una transferencia válida sigue aproximadamente el siguiente recorrido:
+El parser y el modelo canónico no conocen directamente Apache ActiveMQ Artemis ni JMS.
 
-```text
-1. Productor genera QR
-           ↓
-2. direct:sipap-in
-           ↓
-3. Wire Tap → Auditoría
-           ↓
-4. Parser TLV
-           ↓
-5. Message Translator
-           ↓
-6. Modelo Canónico
-           ↓
-7. Validator
-           ↓
-8. Content-Based Router
-           ↓
-9. ITAU / ATLAS / FAMILIAR
-           ↓
-10. Resultado PROCESADA
-```
+Apache Camel actúa como mediador entre:
 
-En caso de una regla de negocio inválida:
+- API REST;
+- transformación del QR;
+- validaciones;
+- colas JMS;
+- consumidores;
+- servicios REST simulados.
 
-```text
-Validator
-    ↓
-direct:rechazadas
-    ↓
-RECHAZADA
-```
+Esta separación permite reemplazar en el futuro Artemis o WireMock por otros adaptadores sin necesidad de reescribir la lógica principal del dominio.
 
-En caso de un error técnico:
-
-```text
-Parser / Translator
-       ↓
-Dead Letter Channel
-       ↓
-direct:dead-letter
-       ↓
-RECHAZADA
-```
-
----
-
-# Evidencias de ejecución
-
-Las siguientes evidencias documentan la implementación y ejecución del proyecto.
-
-## Evidencia 01 — Estructura del proyecto
-
-Permite observar la organización del código fuente y los paquetes utilizados.
-
-![Estructura del proyecto](evidencias/01_estructura_proyecto.png.png)
-
----
-
-## Evidencia 02 — Compilación Maven
-
-Compilación correcta del proyecto utilizando Java 21 y Maven.
-
-![Maven Build Success](evidencias/02_maven_build_success.png)
-
----
-
-## Evidencia 03 — Inicio de rutas Apache Camel
-
-Demuestra el inicio del contexto de Apache Camel y las rutas implementadas.
-
-![Inicio Apache Camel](evidencias/03_inicio_rutas_apache_camel.png)
-
----
-
-## Evidencia 04 — Transferencia ITAU
-
-Procesamiento exitoso de la transferencia `TX-TEST-001` correspondiente a ITAU.
-
-![Transferencia ITAU](evidencias/04_itau_transferencia_procesada.png)
-
----
-
-## Evidencia 05 — Transferencia ATLAS
-
-Procesamiento exitoso de `TX-TEST-002` correspondiente a ATLAS.
-
-![Transferencia ATLAS](evidencias/05_atlas_transferencia_procesada.png)
-
----
-
-## Evidencia 06 — Transferencia FAMILIAR
-
-Procesamiento exitoso de `TX-TEST-003` correspondiente a FAMILIAR.
-
-![Transferencia FAMILIAR](evidencias/06_familiar_transferencia_procesada.png)
-
----
-
-## Evidencia 07 — Banco desconocido
-
-Validación de una transferencia dirigida al código de entidad `9999`.
-
-El sistema rechaza correctamente la operación.
-
-![Banco desconocido](evidencias/07_banco_desconocido_rechazado.png)
-
----
-
-## Evidencia 08 — TLV inválido
-
-Prueba de manejo de un mensaje TLV con longitud incorrecta.
-
-El error es controlado mediante el **Dead Letter Channel**.
-
-![TLV inválido](evidencias/08_tlv_invalido_rechazado.png)
-
----
-
-## Evidencia 09 — Validación de monto máximo
-
-Transferencia con monto igual a `10.000.000`.
-
-La operación es rechazada de acuerdo con la regla implementada.
-
-![Monto máximo](evidencias/09_monto_maximo_rechazado.png)
-
----
-
-## Evidencia 10 — CRC inválido
-
-Prueba realizada utilizando el CRC `XXXX`.
-
-El sistema detecta que el checksum no coincide con el valor esperado.
-
-![CRC inválido](evidencias/10_crc_invalido_rechazado.png)
-
----
-
-## Evidencia 11 — Wire Tap de auditoría
-
-Demuestra el funcionamiento del patrón **Wire Tap**, mediante el cual se registra una copia de la transferencia para auditoría sin interrumpir el flujo principal.
-
-![Wire Tap](evidencias/11_wire_tap_auditoria.png)
-
----
-
-## Evidencia 12 — Dead Letter Channel
-
-Demuestra el tratamiento controlado de errores técnicos mediante el patrón **Dead Letter Channel**.
-
-![Dead Letter Channel](evidencias/12_dead_letter_channel.png.png)
-
----
-
-## Evidencia 13 — Arquitectura SIPAP con Apache Camel
-
-Representación visual de la arquitectura implementada y del flujo entre productor, mediador, modelo canónico, validación, enrutamiento y consumidores.
-
-![Arquitectura SIPAP Apache Camel](evidencias/13_arquitectura_sipap_apache_camel.png.png)
+El uso de un modelo canónico también permite separar la representación externa del QR de la estructura utilizada internamente durante el procesamiento.
 
 ---
 
 # Conclusión
 
-El proyecto demuestra cómo **Apache Camel** puede utilizarse como mediador de integración para desacoplar productores y consumidores dentro de un escenario de transferencias bancarias.
+La solución implementada evoluciona la integración SIPAP desarrollada en la Tarea 1 hacia una arquitectura de mensajería distribuida.
 
-El uso de un **modelo canónico** evita que cada entidad financiera tenga que interpretar directamente el formato TLV. Además, los patrones EIP permiten organizar responsabilidades como transformación, validación, enrutamiento, auditoría, correlación y tratamiento de errores.
+Apache ActiveMQ Artemis permite desacoplar productores y consumidores mediante JMS, mientras que Apache Camel centraliza la transformación, validación, enrutamiento y aplicación de patrones Enterprise Integration Patterns.
 
-Los siete escenarios implementados permiten verificar tanto operaciones exitosas como situaciones de rechazo, demostrando el funcionamiento integral del flujo de integración.
+WireMock permite simular de manera reproducible las respuestas exitosas y rechazadas de las entidades bancarias ITAU, ATLAS y FAMILIAR.
 
-La implementación permite aplicar de manera práctica conceptos de integración de sistemas utilizando Java, Apache Camel y patrones Enterprise Integration Patterns.
+Las pruebas realizadas demuestran el control del monto máximo permitido, la validación de fecha en el consumidor, la idempotencia de las solicitudes, la conservación del identificador de correlación, la publicación y consumo mediante JMS y el procesamiento Request-Reply con los servicios bancarios simulados.
+
+Además, la implementación de patrones como Message Channel, Message Translator, Content Based Router, Message Filter, Idempotent Receiver, Correlation Identifier, Request-Reply, Wire Tap y Dead Letter Channel permite representar de manera práctica una arquitectura de integración empresarial basada en Apache Camel.
+
+Con esta implementación se obtiene una solución desacoplada, organizada y reproducible que permite demostrar el flujo completo de una transferencia desde su recepción mediante REST hasta su procesamiento final por la entidad bancaria simulada.
